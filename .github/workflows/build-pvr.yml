@@ -1,0 +1,85 @@
+name: Build PowerVR Mesa Driver (Android)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build patchelf python3-mako glslang-tools unzip wget git flex bison libdrm-dev ccache
+
+      - name: Baixar e configurar Android NDK (r27c)
+        run: |
+          wget -q https://google.com
+          unzip -q android-ndk-r27c-linux.zip
+          echo "NDK_PATH=$PWD/android-ndk-r27c" >> $GITHUB_ENV
+
+      - name: Criar arquivo de Cross-Compilation (aarch64)
+        run: |
+          cat << 'INNER_EOF' > android-aarch64.txt
+          [binaries]
+          ar = '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+          c = ['ccache', '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang']
+          cpp = ['ccache', '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          INNER_EOF
+
+      - name: Configurar e compilar driver Imagination (PowerVR)
+        run: |
+          meson setup build-pvr \
+            --cross-file android-aarch64.txt \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=33 \
+            -Dandroid-stub=true \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=imagination \
+            -Dimagination-srv=false \
+            -Db_lto=true
+
+          ninja -C build-pvr
+
+      - name: Empacotar no formato Adrenotools (.zip)
+        run: |
+          mkdir -p package
+          cp build-pvr/src/imagination/vulkan/libvulkan_powervr_mesa.so package/
+          patchelf --set-soname vulkan.powervr.so package/libvulkan_powervr_mesa.so
+
+          cat << 'INNER_EOF' > package/meta.json
+          {
+            "schemaVersion": 1,
+            "name": "Mesa PowerVR (IMG BXM-8-256)",
+            "description": "Compilado via GitHub Actions para Moto G54",
+            "author": "lastgamergo13-ops",
+            "packageVersion": "1.0",
+            "vendor": "Imagination Technologies",
+            "driverVersion": "Mesa-Custom",
+            "minApi": 30,
+            "libraryName": "libvulkan_powervr_mesa.so"
+          }
+          INNER_EOF
+
+          cd package
+          zip -r ../PowerVR-Mesa-Android.zip .
+
+      - name: Upload do Driver (.zip)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerVR-Mesa-Driver
+          path: PowerVR-Mesa-Android.zip
