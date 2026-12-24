@@ -161,6 +161,8 @@ foreach arch : ['rogue']
       inc_src,
     ],
     dependencies : [
+      dep_libdrm,
+      idep_mesautil,
       dep_valgrind,
       idep_nir_headers,
       idep_pco_uscgen_programs_headers,
