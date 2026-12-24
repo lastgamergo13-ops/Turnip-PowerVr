@@ -1,85 +1,66 @@
 name: Build PowerVR Mesa Driver (Android)
-
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
     steps:
-      - name: Baixar código do repositório
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Instalar dependências
+      - name: Dependencias
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build patchelf python3-mako glslang-tools unzip wget git flex bison libdrm-dev ccache
+          sudo apt-get install -y ninja-build patchelf python3-mako python3-yaml python3-packaging \
+            glslang-tools spirv-tools flex bison pkg-config zip unzip libdrm-dev libexpat1-dev zlib1g-dev \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclc-18 libclc-18-dev libllvmspirvlib-18-dev llvm-spirv-18
+          sudo pip install --break-system-packages meson
 
-      - name: Baixar e configurar Android NDK (r27c)
+      - name: Compiladores auxiliares
         run: |
-          wget -q https://google.com
+          meson setup build-host -Dbuildtype=release -Dplatforms= -Dgallium-drivers= \
+            -Dvulkan-drivers=imagination -Dllvm=enabled -Dmesa-clc=enabled -Dprecomp-compiler=enabled \
+            -Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true -Dtools= -Dglx=disabled \
+            -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled
+          ninja -C build-host src/compiler/spirv/vtn_bindgen2 src/compiler/clc/mesa_clc \
+            src/imagination/pco/uscgen/pco_clc src/imagination/pdsc/pdsc_precomp
+          mkdir tools
+          cp build-host/src/compiler/spirv/vtn_bindgen2 build-host/src/compiler/clc/mesa_clc \
+            build-host/src/imagination/pco/uscgen/pco_clc build-host/src/imagination/pdsc/pdsc_precomp tools/
+          echo "$PWD/tools" >> $GITHUB_PATH
+
+      - name: NDK r27c
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q android-ndk-r27c-linux.zip
-          echo "NDK_PATH=$PWD/android-ndk-r27c" >> $GITHUB_ENV
 
-      - name: Criar arquivo de Cross-Compilation (aarch64)
+      - name: Compilar driver
         run: |
-          cat << 'INNER_EOF' > android-aarch64.txt
+          BIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin
+          cat > android-aarch64.txt << EOF
           [binaries]
-          ar = '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
-          c = ['ccache', '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang']
-          cpp = ['ccache', '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android33-clang'
+          cpp = ['$BIN/aarch64-linux-android33-clang++', '-static-libstdc++']
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = '${{ env.NDK_PATH }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+          strip = '$BIN/llvm-strip'
+          pkg-config = '/bin/false'
 
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
           cpu = 'armv8'
           endian = 'little'
-          INNER_EOF
-
-      - name: Configurar e compilar driver Imagination (PowerVR)
-        run: |
-          meson setup build-pvr \
-            --cross-file android-aarch64.txt \
-            -Dbuildtype=release \
-            -Dplatforms=android \
-            -Dplatform-sdk-version=33 \
-            -Dandroid-stub=true \
-            -Dgallium-drivers= \
-            -Dvulkan-drivers=imagination \
-            -Dimagination-srv=false \
-            -Db_lto=true
-
+          EOF
+          meson setup build-pvr --cross-file android-aarch64.txt -Dbuildtype=release \
+            -Dplatforms=android -Dplatform-sdk-version=33 -Dandroid-stub=true -Dgallium-drivers= \
+            -Dvulkan-drivers=imagination -Dimagination-srv=true -Dllvm=disabled -Dmesa-clc=system \
+            -Dprecomp-compiler=system -Degl=disabled -Dgbm=disabled -Dglx=disabled -Dopengl=false \
+            -Dgles1=disabled -Dgles2=disabled -Dallow-fallback-for=libdrm -Dlibdrm:default_library=static
           ninja -C build-pvr
 
-      - name: Empacotar no formato Adrenotools (.zip)
-        run: |
-          mkdir -p package
-          cp build-pvr/src/imagination/vulkan/libvulkan_powervr_mesa.so package/
-          patchelf --set-soname vulkan.powervr.so package/libvulkan_powervr_mesa.so
-
-          cat << 'INNER_EOF' > package/meta.json
-          {
-            "schemaVersion": 1,
-            "name": "Mesa PowerVR (IMG BXM-8-256)",
-            "description": "Compilado via GitHub Actions para Moto G54",
-            "author": "lastgamergo13-ops",
-            "packageVersion": "1.0",
-            "vendor": "Imagination Technologies",
-            "driverVersion": "Mesa-Custom",
-            "minApi": 30,
-            "libraryName": "libvulkan_powervr_mesa.so"
-          }
-          INNER_EOF
-
-          cd package
-          zip -r ../PowerVR-Mesa-Android.zip .
-
-      - name: Upload do Driver (.zip)
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: PowerVR-Mesa-Driver
-          path: PowerVR-Mesa-Android.zip
+          path: build-pvr/src/imagination/vulkan/libvulkan_powervr_mesa.so
