@@ -5,6 +5,12 @@
 		# instance of struct hwvulkan_module_t.
 		HMI;
 
+		# Standard Vulkan ICD entrypoints for desktop/container loaders (Winlator, Box64, Termux)
+		# and adrenotools custom driver loading.
+		vk_icdGetInstanceProcAddr;
+		vk_icdGetPhysicalDeviceProcAddr;
+		vk_icdNegotiateLoaderICDInterfaceVersion;
+
 	local:
 		# When static linking LLVM, all its symbols are public API.
 		# That may cause symbol collision, so explicitly demote everything.

@@ -41,7 +41,7 @@ jobs:
           [binaries]
           ar = '$BIN/llvm-ar'
           c = '$BIN/aarch64-linux-android33-clang'
-          cpp = ['$BIN/aarch64-linux-android33-clang++', '-static-libstdc++']
+          cpp = ['$BIN/aarch64-linux-android33-clang++', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '$BIN/llvm-strip'
