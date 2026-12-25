@@ -12,7 +12,11 @@
 
 #include "pvr_instance.h"
 
+#include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -22,6 +26,7 @@
 #include "wsi_common.h"
 
 #include "util/build_id.h"
+#include "util/log.h"
 #include "util/os_misc.h"
 #include "pvr_drirc.h"
 
@@ -172,7 +177,7 @@ out:
 }
 
 static VkResult
-pvr_physical_device_enumerate(struct vk_instance *const vk_instance)
+pvr_physical_device_enumerate_libdrm(struct vk_instance *const vk_instance)
 {
    struct pvr_instance *const instance =
       container_of(vk_instance, struct pvr_instance, vk);
@@ -295,6 +300,82 @@ out_free_drm_device_ptrs:
    vk_free(&vk_instance->alloc, drm_devices);
 
 out:
+   return result;
+}
+
+/* Android apps can't read the sysfs "uevent" files that drmGetDevices2()
+ * needs (SELinux), so open the render nodes directly.
+ */
+static VkResult
+pvr_physical_device_enumerate_nodes(struct pvr_instance *const instance)
+{
+   for (int minor = 128; minor < 136; minor++) {
+      char *nodes[DRM_NODE_MAX] = { 0 };
+      char *compatible[] = { NULL };
+      drmPlatformDeviceInfo platform = { .compatible = compatible };
+      struct pvr_physical_device *pdevice;
+      drmDevice drm_dev = { 0 };
+      char primary[] = "";
+      char path[32];
+      VkResult result;
+
+      snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
+      nodes[DRM_NODE_PRIMARY] = primary;
+      nodes[DRM_NODE_RENDER] = path;
+      drm_dev.nodes = nodes;
+      drm_dev.available_nodes = BITFIELD_BIT(DRM_NODE_RENDER);
+      drm_dev.bustype = DRM_BUS_PLATFORM;
+      drm_dev.deviceinfo.platform = &platform;
+
+      const int fd = open(path, O_RDWR | O_CLOEXEC);
+      if (fd < 0) {
+         mesa_loge("PVRFIX: open %s: %s", path, strerror(errno));
+         continue;
+      }
+
+      drmVersionPtr version = drmGetVersion(fd);
+      mesa_loge("PVRFIX: %s driver '%s' %d.%d",
+                path,
+                version ? version->name : "?",
+                version ? version->version_major : -1,
+                version ? version->version_minor : -1);
+      drmFreeVersion(version);
+      close(fd);
+
+      if (!pvr_drm_device_is_compatible(&drm_dev))
+         continue;
+
+      pdevice = vk_zalloc(&instance->vk.alloc,
+                          sizeof(*pdevice),
+                          8,
+                          VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+      if (!pdevice)
+         return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+      result = pvr_physical_device_init(pdevice, instance, &drm_dev, NULL);
+      mesa_loge("PVRFIX: physical device init result %d", result);
+      if (result != VK_SUCCESS) {
+         vk_free(&instance->vk.alloc, pdevice);
+         return result == VK_ERROR_INCOMPATIBLE_DRIVER ? VK_SUCCESS : result;
+      }
+
+      list_add(&pdevice->vk.link, &instance->vk.physical_devices.list);
+      break;
+   }
+
+   return VK_SUCCESS;
+}
+
+static VkResult
+pvr_physical_device_enumerate(struct vk_instance *const vk_instance)
+{
+   struct pvr_instance *const instance =
+      container_of(vk_instance, struct pvr_instance, vk);
+   VkResult result = pvr_physical_device_enumerate_libdrm(vk_instance);
+
+   if (list_is_empty(&vk_instance->physical_devices.list))
+      result = pvr_physical_device_enumerate_nodes(instance);
+
    return result;
 }
 
