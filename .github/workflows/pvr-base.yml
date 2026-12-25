@@ -1,0 +1,103 @@
+name: PowerVR base (nao rodar direto)
+on:
+  workflow_call:
+    inputs:
+      modelo: { type: string, required: true }
+      bvnc: { type: string, required: true }
+      versao: { type: string, required: true }
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ajustar versao do driver
+        env:
+          VERSAO: ${{ inputs.versao }}
+        run: |
+          if ! [[ "$VERSAO" =~ ^1\.([0-9]+)@([0-9]+)$ ]]; then
+            echo "Use o formato do AIDA64, exemplo: 1.15@6133110"; exit 1
+          fi
+          MIN=${BASH_REMATCH[1]}
+          BUILD=${BASH_REMATCH[2]}
+          H=src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bridge.h
+          sed -i -E "s/(define PVR_SRV_VERSION_MIN )[0-9]+U/\1${MIN}U/; s/(define PVR_SRV_VERSION_BUILD )[0-9]+/\1${BUILD}/" $H
+          grep -q "PVR_SRV_VERSION_MIN ${MIN}U" $H
+          grep -q "PVR_SRV_VERSION_BUILD ${BUILD}" $H
+
+      - name: Liberar GPU marcada como experimental
+        run: |
+          F=src/imagination/vulkan/pvr_physical_device.c
+          sed -i 's/if (!os_get_option("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER")) {/if (false) {/' $F
+          ! grep -q 'os_get_option("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER")' $F
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build patchelf python3-mako python3-yaml python3-packaging \
+            glslang-tools spirv-tools flex bison pkg-config zip unzip libdrm-dev libexpat1-dev zlib1g-dev \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclc-18 libclc-18-dev libllvmspirvlib-18-dev llvm-spirv-18
+          sudo pip install --break-system-packages meson
+
+      - name: Compiladores auxiliares
+        run: |
+          meson setup build-host -Dbuildtype=release -Dplatforms= -Dgallium-drivers= \
+            -Dvulkan-drivers=imagination -Dllvm=enabled -Dmesa-clc=enabled -Dprecomp-compiler=enabled \
+            -Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true -Dtools= -Dglx=disabled \
+            -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled
+          ninja -C build-host src/compiler/spirv/vtn_bindgen2 src/compiler/clc/mesa_clc \
+            src/imagination/pco/uscgen/pco_clc src/imagination/pdsc/pdsc_precomp
+          mkdir tools
+          cp build-host/src/compiler/spirv/vtn_bindgen2 build-host/src/compiler/clc/mesa_clc \
+            build-host/src/imagination/pco/uscgen/pco_clc build-host/src/imagination/pdsc/pdsc_precomp tools/
+          echo "$PWD/tools" >> $GITHUB_PATH
+
+      - name: NDK r27c
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q android-ndk-r27c-linux.zip
+
+      - name: Compilar driver
+        run: |
+          BIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin
+          cat > android-aarch64.txt << EOF
+          [binaries]
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android33-clang'
+          cpp = ['$BIN/aarch64-linux-android33-clang++', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$BIN/llvm-strip'
+          pkg-config = '/bin/false'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+          meson setup build-pvr --cross-file android-aarch64.txt -Dbuildtype=release \
+            -Dplatforms=android -Dplatform-sdk-version=33 -Dandroid-stub=true -Dgallium-drivers= \
+            -Dvulkan-drivers=imagination -Dimagination-srv=true -Dllvm=disabled -Dmesa-clc=system \
+            -Dprecomp-compiler=system -Degl=disabled -Dgbm=disabled -Dglx=disabled -Dopengl=false \
+            -Dgles1=disabled -Dgles2=disabled -Dallow-fallback-for=libdrm -Dlibdrm:default_library=static
+          ninja -C build-pvr
+
+      - name: Montar pacote
+        env:
+          MODELO: ${{ inputs.modelo }}
+          BVNC: ${{ inputs.bvnc }}
+          VERSAO: ${{ inputs.versao }}
+        run: |
+          mkdir package
+          cp build-pvr/src/imagination/vulkan/libvulkan_powervr_mesa.so package/
+          printf '{\n  "schemaVersion": 1,\n  "name": "PowerVR %s Mesa",\n  "description": "Experimental. BVNC %s, DDK %s",\n  "author": "lastgamergo13-ops",\n  "packageVersion": "1",\n  "vendor": "Imagination",\n  "driverVersion": "Mesa %s",\n  "minApi": 33,\n  "libraryName": "libvulkan_powervr_mesa.so"\n}\n' \
+            "$MODELO" "$BVNC" "$VERSAO" "$(cat VERSION)" > package/meta.json
+          python3 -m json.tool package/meta.json
+          echo "NOME=PowerVR-$MODELO-$BVNC-DDK${VERSAO%@*}" >> $GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NOME }}
+          path: package/

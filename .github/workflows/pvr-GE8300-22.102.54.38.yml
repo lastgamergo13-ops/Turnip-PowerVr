@@ -1,0 +1,16 @@
+name: PowerVR GE8300 (22.102.54.38)
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versao mostrada no AIDA64"
+        default: "1.15@6133110"
+        required: true
+
+jobs:
+  driver:
+    uses: ./.github/workflows/pvr-base.yml
+    with:
+      modelo: "GE8300"
+      bvnc: "22.102.54.38"
+      versao: ${{ inputs.versao }}

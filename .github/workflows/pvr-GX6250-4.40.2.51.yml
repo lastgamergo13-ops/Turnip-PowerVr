@@ -1,0 +1,16 @@
+name: PowerVR GX6250 (4.40.2.51)
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versao mostrada no AIDA64"
+        default: "1.15@6133110"
+        required: true
+
+jobs:
+  driver:
+    uses: ./.github/workflows/pvr-base.yml
+    with:
+      modelo: "GX6250"
+      bvnc: "4.40.2.51"
+      versao: ${{ inputs.versao }}

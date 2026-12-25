@@ -1,0 +1,16 @@
+name: PowerVR BXS-4-64 (36.53.104.796)
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versao mostrada no AIDA64"
+        default: "1.15@6133110"
+        required: true
+
+jobs:
+  driver:
+    uses: ./.github/workflows/pvr-base.yml
+    with:
+      modelo: "BXS-4-64"
+      bvnc: "36.53.104.796"
+      versao: ${{ inputs.versao }}
