@@ -1,0 +1,72 @@
+name: Turnip 27_A650
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3-mako python3-yaml python3-packaging \
+            glslang-tools flex bison pkg-config unzip
+          sudo pip install --break-system-packages meson
+
+      - name: NDK r27c
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q android-ndk-r27c-linux.zip
+
+      - name: Compilar Turnip
+        run: |
+          BIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin
+          cat > android-aarch64.txt << EOF
+          [binaries]
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android30-clang'
+          cpp = ['$BIN/aarch64-linux-android30-clang++', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$BIN/llvm-strip'
+          pkg-config = '/bin/false'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+          meson setup build-turnip --cross-file android-aarch64.txt -Dbuildtype=release \
+            -Dplatforms=android -Dplatform-sdk-version=30 -Dandroid-stub=true -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled \
+            -Degl=disabled -Dgbm=disabled -Dglx=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+            -Dallow-fallback-for=libdrm -Dlibdrm:default_library=static
+          ninja -C build-turnip
+
+      - name: Montar pacote
+        run: |
+          mkdir package
+          cp build-turnip/src/freedreno/vulkan/libvulkan_freedreno.so package/
+          android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip package/libvulkan_freedreno.so
+          cat > package/meta.json << EOF
+          {
+            "schemaVersion": 1,
+            "name": "Turnip 27_A650",
+            "description": "Turnip para Adreno 650, commit ${GITHUB_SHA::7}",
+            "author": "lastgamergo13-ops",
+            "packageVersion": "1",
+            "vendor": "Mesa",
+            "driverVersion": "Mesa $(cat VERSION)",
+            "minApi": 30,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          EOF
+          python3 -m json.tool package/meta.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-27_A650
+          path: package/
